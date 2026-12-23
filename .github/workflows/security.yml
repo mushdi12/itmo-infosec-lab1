@@ -1,0 +1,113 @@
+name: Security CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests (pytest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure Git default branch
+        run: git config --global init.defaultBranch main
+
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run tests
+        run: python -m pytest -v --junitxml=tests.xml
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-report
+          path: tests.xml
+
+  sast:
+    name: SAST (Bandit)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure Git default branch
+        run: git config --global init.defaultBranch main
+
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
+      - name: Install Bandit
+        run: python -m pip install bandit==1.9.4
+
+      - name: Scan source code
+        run: |
+          bandit app.py auth.py database.py -f html -o bandit.html
+          bandit app.py auth.py database.py
+
+      - name: Upload Bandit report
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: sast-report
+          path: bandit.html
+
+  sca:
+    name: SCA (pip-audit and Snyk)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Configure Git default branch
+        run: git config --global init.defaultBranch main
+
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements-dev.txt
+
+      - name: Run pip-audit
+        run: pip-audit -r requirements.txt -f json -o pip-audit.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Install Snyk CLI
+        run: npm install -g snyk@1.1310.0
+
+      - name: Run Snyk
+        if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: |
+          snyk test --file=requirements.txt --package-manager=pip --command="$(which python)" --json-file-output=snyk.json
+
+      - name: Upload SCA reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: sca-report
+          path: |
+            pip-audit.json
+            snyk.json
+          if-no-files-found: error
